@@ -51,16 +51,48 @@ jobs:
         working-directory: FrontEnd
         run: npm run build
 
-      - name: Upload dist to VPS
+      # Clean release: upload into a fresh staging dir, then swap it into place
+      # atomically. Avoids stale hashed assets accumulating under the webroot
+      # (plain overwrite never deletes old files) and keeps the previous build
+      # as a rollback until the new one is live.
+      - name: Prepare clean staging dir on VPS
+        uses: appleboy/ssh-action@v0.1.5
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          script: |
+            rm -rf /var/www/stepupp.next
+            mkdir -p /var/www/stepupp.next
+
+      - name: Upload dist to staging dir
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           password: ${{ secrets.VPS_PASSWORD }}
           # strip_components: 2 drops "FrontEnd/dist/" so files land directly
-          # under target (e.g. index.html, assets/*) instead of being nested
-          # under /var/www/stepupp/FrontEnd/dist/.
+          # under target (e.g. index.html, assets/*) rather than nested.
           source: "FrontEnd/dist/*"
-          target: "/var/www/stepupp/"
+          target: "/var/www/stepupp.next/"
           strip_components: 2
           overwrite: true
+
+      - name: Atomically swap staging into the live webroot
+        uses: appleboy/ssh-action@v0.1.5
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          password: ${{ secrets.VPS_PASSWORD }}
+          script: |
+            set -e
+            # Refuse to publish an empty/broken upload.
+            test -s /var/www/stepupp.next/index.html
+            # Replace live webroot with the new build, keeping the old one as
+            # rollback until the swap succeeds.
+            rm -rf /var/www/stepupp.prev
+            if [ -d /var/www/stepupp ]; then mv /var/www/stepupp /var/www/stepupp.prev; fi
+            mv /var/www/stepupp.next /var/www/stepupp
+            # Static files go live on mv; reload is a graceful safeguard only.
+            nginx -t && systemctl reload nginx || true
+            rm -rf /var/www/stepupp.prev
