@@ -74,8 +74,10 @@ async def get_statement(
     from_time: int,
     to_time: int,
 ) -> Sequence[Transaction]:
+    if to_time < from_time:
+        raise ValueError("Invalid period: 'to' must be greater than or equal to 'from'")
     if to_time - from_time > _STATEMENT_MAX_RANGE_MS:
-        raise ValueError(f"Statement range exceeds 31-day maximum")
+        raise ValueError("Statement range exceeds 31-day maximum")
     stmt = (
         select(Transaction)
         .where(

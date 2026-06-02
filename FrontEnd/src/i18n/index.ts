@@ -45,6 +45,7 @@ export const translations = {
     // Cart
     cart: 'Savat',
     clearAll: 'Barchasini tozalash',
+    remove: "O'chirish",
     cartEmpty: 'Savat bo\'sh',
     cartEmptySub: "Shippaklar qo'shib boshlang",
     browseShop: "Do'konga o'tish",
@@ -224,6 +225,7 @@ export const translations = {
     // Cart
     cart: 'Корзина',
     clearAll: 'Очистить всё',
+    remove: 'Удалить',
     cartEmpty: 'Корзина пуста',
     cartEmptySub: 'Добавьте тапочки для начала',
     browseShop: 'В магазин',

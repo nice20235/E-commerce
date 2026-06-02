@@ -15,6 +15,7 @@ from app.crud.stepup import (
     get_slippers,
     update_slipper,
     delete_slipper,
+    ProductInUseError,
 )
 from app.models.stepup import StepUp, StepUpImage
 from app.schemas.stepup import StepUpCreate, StepUpUpdate
@@ -237,6 +238,9 @@ async def delete_existing_slipper(
         return {"message": "StepUp deleted successfully"}
     except HTTPException:
         raise
+    except ProductInUseError as e:
+        # 409 Conflict: the product is part of existing order history.
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception as e:
         logger.error(f"Error deleting stepup {slipper_id}: {e}")
         raise HTTPException(status_code=500, detail="Error deleting stepup")

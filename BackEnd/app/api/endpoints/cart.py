@@ -46,6 +46,9 @@ def _serialize_public(cart) -> CartPublicResponse:
             # Product was deleted — surface it to the user rather than silently
             # dropping it, so they know why their cart total may be wrong.
             unavailable_items.append({
+                # Expose cart_item_id so the client can remove the orphaned line
+                # (its product was deleted) and proceed to checkout.
+                "cart_item_id": ci.id,
                 "product_id": ci.slipper_id,
                 "name": "Product no longer available",
                 "price": 0,

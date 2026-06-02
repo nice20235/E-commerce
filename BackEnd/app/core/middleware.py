@@ -80,12 +80,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "text/html" in content_type
             and not any(path.startswith(p) for p in _csp_excluded_prefixes)
         ):
-            # Reasonable CSP for app HTML; allow inline styles for simplicity
+            # Reasonable CSP for app HTML; allow inline styles for simplicity.
+            # Fonts are self-hosted (no Google Fonts CDN), so font/style sources
+            # are restricted to 'self' rather than allowlisting external CDNs.
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; "
                 "script-src 'self'; "
-                "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                "font-src 'self' https://fonts.gstatic.com data:; "
+                "style-src 'self' 'unsafe-inline'; "
+                "font-src 'self' data:; "
                 "img-src 'self' data: blob:; "
                 "connect-src 'self' https://api.stepupp.uz;"
             )

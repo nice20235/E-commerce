@@ -149,6 +149,10 @@ async def update_user_password(db: AsyncSession, user_id: int, new_password: str
         return None
     
     user.password_hash = hash_password(new_password)
+    # Revoke all previously issued tokens on a password change: bumping
+    # token_version invalidates every access/refresh JWT minted before now,
+    # so a stolen or shared session cannot survive the password reset.
+    user.token_version = (user.token_version or 0) + 1
     db.add(user)
     await db.commit()
     await db.refresh(user)

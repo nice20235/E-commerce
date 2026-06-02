@@ -101,13 +101,28 @@ export default function Cart() {
           <svg className="w-5 h-5 flex-shrink-0 mt-0.5" style={{ color: '#ea580c' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
           </svg>
-          <div>
+          <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold" style={{ color: '#9a3412' }}>
               {unavailable.length === 1 ? '1 item is no longer available' : `${unavailable.length} items are no longer available`}
             </p>
             <p className="text-xs mt-0.5" style={{ color: '#c2410c' }}>
-              {unavailable.map(i => i.name).join(', ')} — removed from your cart
+              {unavailable.map(i => i.name).join(', ')} — please remove before checkout
             </p>
+            <div className="mt-2 space-y-1.5">
+              {unavailable.map(i => (
+                <div key={i.cart_item_id} className="flex items-center justify-between gap-3">
+                  <span className="text-xs truncate" style={{ color: '#9a3412' }}>{i.name} × {i.quantity}</span>
+                  <button
+                    disabled={removeMutation.isPending}
+                    onClick={() => removeMutation.mutate(i.cart_item_id)}
+                    className="text-xs font-semibold px-2.5 py-1 rounded-full transition-all disabled:opacity-40 flex-shrink-0"
+                    style={{ color: '#9a3412', border: '1px solid #fed7aa', background: '#fff' }}
+                  >
+                    {t('remove')}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

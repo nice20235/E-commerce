@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from app.db.database import get_db
-from app.auth.jwt import create_access_token, create_refresh_token, decode_access_token, decode_refresh_token, _calc_session_exp
+from app.auth.jwt import create_access_token, create_refresh_token, decode_access_token, decode_refresh_token, decode_token_ignore_expiry, _calc_session_exp
 from app.auth.password import verify_password
 from app.crud.user import create_user, get_user_by_name, get_user_by_phone_number, get_user
 from app.schemas.user import UserCreate, UserLogin, UserResponse
@@ -254,9 +254,13 @@ async def logout(request: Request, db: AsyncSession = Depends(get_db)):
     cleanup is best-effort and its failures are non-fatal.
     """
     user_id: str | None = None
-    token = request.cookies.get("access_token")
+    # Resolve the user from whichever token is present. We intentionally ignore
+    # token expiry here: an expired access token must STILL allow the user to
+    # revoke their session so the (possibly still-valid) refresh token is killed.
+    # The signature is verified, so 'sub' cannot be forged.
+    token = request.cookies.get("access_token") or request.cookies.get("refresh_token")
     if token:
-        payload = decode_access_token(token)
+        payload = decode_token_ignore_expiry(token)
         if payload and "sub" in payload:
             user_id = payload["sub"]
 

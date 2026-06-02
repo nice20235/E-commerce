@@ -86,3 +86,23 @@ def decode_refresh_token(token: str) -> Optional[Dict[str, Any]]:
         return payload
     except InvalidTokenError:
         return None
+
+
+def decode_token_ignore_expiry(token: str) -> Optional[Dict[str, Any]]:
+    """Decode a token verifying signature but NOT expiration.
+
+    Used only by logout: a user clicking "log out" with an already-expired
+    access token must still be able to revoke their session (bump
+    token_version) so the *refresh* token — which may still be valid — is
+    invalidated. Signature is still verified, so the 'sub' claim cannot be
+    forged. Never use this for authorizing access to protected resources.
+    """
+    try:
+        return jwt.decode(
+            token,
+            _secret(),
+            algorithms=[ALGORITHM],
+            options={"verify_exp": False},
+        )
+    except InvalidTokenError:
+        return None

@@ -50,6 +50,7 @@ export interface CartItem {
 }
 
 export interface UnavailableCartItem {
+  cart_item_id: number
   product_id: number
   name: string
   quantity: number

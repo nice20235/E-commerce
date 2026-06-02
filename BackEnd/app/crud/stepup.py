@@ -3,9 +3,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy import func, and_, or_
 from app.models.stepup import StepUp
+from app.models.order import OrderItem
 from app.schemas.stepup import StepUpCreate, StepUpUpdate
 from typing import Optional, List, Tuple
 import logging
+
+
+class ProductInUseError(Exception):
+    """Raised when a product cannot be deleted because order items reference it."""
 
 logger = logging.getLogger(__name__)
 
@@ -83,5 +88,20 @@ async def update_slipper(db: AsyncSession, db_slipper: StepUp, slipper_update: S
 
 
 async def delete_slipper(db: AsyncSession, db_slipper: StepUp):
+    # Guard against destroying financial history. The order_items FK to slippers
+    # is ON DELETE CASCADE, so a raw delete here would silently wipe the line
+    # items of past (including PAID) orders that reference this product. Refuse
+    # the delete while any order item still references it; admins should keep
+    # discontinued products (optionally with quantity=0) instead.
+    referenced = await db.execute(
+        select(func.count())
+        .select_from(OrderItem)
+        .where(OrderItem.slipper_id == db_slipper.id)
+    )
+    if (referenced.scalar() or 0) > 0:
+        raise ProductInUseError(
+            "Cannot delete a product that is referenced by existing orders. "
+            "Set its quantity to 0 to discontinue it instead."
+        )
     await db.delete(db_slipper)
     await db.commit()
