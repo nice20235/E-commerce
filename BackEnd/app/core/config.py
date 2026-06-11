@@ -108,3 +108,22 @@ if settings.SECRET_KEY.get_secret_value() in _UNSAFE_DEFAULTS:
             "the application. To suppress this check in local development "
             "only, set ALLOW_WEAK_SECRET=1."
         )
+
+# Same guard for the acquirer JSON-RPC credentials: /api/rpc can mark orders
+# as PAID, so starting with the publicly-known dev password must be impossible
+# unless explicitly opted into for local development.
+_UNSAFE_RPC_PASSWORDS = {
+    "dev_merchant_api_password",
+    "changeme",
+    "password",
+    "",
+}
+if settings.RPC_PASSWORD.get_secret_value() in _UNSAFE_RPC_PASSWORDS:
+    import os as _os
+    if _os.environ.get("ALLOW_WEAK_SECRET") != "1":
+        raise RuntimeError(
+            "RPC_PASSWORD is set to an unsafe development placeholder. "
+            "Set a strong RPC_PASSWORD environment variable before starting "
+            "the application. To suppress this check in local development "
+            "only, set ALLOW_WEAK_SECRET=1."
+        )

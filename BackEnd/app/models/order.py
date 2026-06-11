@@ -1,5 +1,5 @@
 from decimal import Decimal
-from sqlalchemy import String, Integer, Boolean, DateTime, func, ForeignKey, Index, Enum, text, Numeric
+from sqlalchemy import String, Integer, BigInteger, Boolean, DateTime, func, ForeignKey, Index, Enum, text, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.database import Base
 from datetime import datetime
@@ -39,8 +39,9 @@ class Order(Base):
         nullable=False,
         index=True
     )
-    # Total order amount stored in tiyin (1 UZS = 100 tiyin)
-    total_amount: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Total order amount stored in tiyin (1 UZS = 100 tiyin). BigInteger:
+    # a 4-byte INTEGER caps out at ~21.4M UZS, which a bulk order can exceed.
+    total_amount: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     notes: Mapped[str] = mapped_column(String(500), nullable=True)
     # Idempotency key to dedupe order creation retries (per user or global)
     idempotency_key: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

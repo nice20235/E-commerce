@@ -8,7 +8,7 @@ from uuid import uuid4
 import logging
 from app.db.database import get_db
 from app.auth.dependencies import get_current_admin
-from app.core.cache import cached, invalidate_cache_pattern
+from app.core.cache import cache as _cache, invalidate_cache_pattern
 from app.core.config import settings
 from app.crud.stepup import (
     get_slipper,
@@ -85,6 +85,15 @@ async def read_slippers(
     db: AsyncSession = Depends(get_db),
 ):
     """Get all stepups with filtering, pagination, search and sorting."""
+    # Hottest endpoint (home grid): cache briefly. Admin create/update/delete
+    # already invalidate the "stepups:" namespace; stock-only changes from
+    # checkouts are covered by the short TTL. search/sort are user-controlled
+    # strings, so embed them with !r to keep key segments unambiguous.
+    cache_key = f"stepups:list:skip={skip}:limit={limit}:search={search!r}:sort={sort!r}"
+    cached_response = await _cache.get(cache_key)
+    if cached_response is not None:
+        return cached_response
+
     try:
         slippers, total = await get_slippers(
             db,
@@ -97,7 +106,7 @@ async def read_slippers(
         images_by_stepup = await _fetch_images_by_stepup(db, [s.id for s in slippers])
         items = [_serialize_stepup(s, images=images_by_stepup.get(int(s.id), [])) for s in slippers]
 
-        return {
+        response = {
             "items": items,
             "total": total,
             "page": (skip // limit) + 1,
@@ -106,6 +115,8 @@ async def read_slippers(
             "has_prev": skip > 0,
             "sort": sort,
         }
+        await _cache.set(cache_key, response, ttl=30)
+        return response
     except Exception as e:
         logger.error(f"Error fetching stepups: {e}")
         raise HTTPException(status_code=500, detail="Error fetching stepups")

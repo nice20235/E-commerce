@@ -97,6 +97,21 @@ async def init_db():
             "CREATE INDEX IF NOT EXISTS idx_orders_user_status ON orders(user_id, status)",
             "CREATE INDEX IF NOT EXISTS idx_orders_status_created ON orders(status, created_at)",
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL",
+            # total_amount is stored in tiyin; INTEGER overflows at ~21.4M UZS.
+            # Conditional DO block keeps this idempotent (a bare ALTER TYPE
+            # would rewrite the table on every startup).
+            """
+            DO $$ BEGIN
+                IF EXISTS (
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'orders'
+                      AND column_name = 'total_amount'
+                      AND data_type = 'integer'
+                ) THEN
+                    ALTER TABLE orders ALTER COLUMN total_amount TYPE BIGINT;
+                END IF;
+            END $$
+            """,
         ]
         for stmt in migrations:
             try:

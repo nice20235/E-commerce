@@ -1,6 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import select
 import hashlib  # noqa: S324 — sha256 used below; md5 not used
+import time
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.database import get_db
 from app.schemas.order import (
@@ -35,6 +36,12 @@ async def create_order_from_cart(
     payload: OrderFromCartRequest,
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
+    client_idempotency_key: str | None = Header(
+        default=None,
+        alias="X-Idempotency-Key",
+        max_length=128,
+        description="Client-generated key, unique per checkout attempt; retries of the same attempt must reuse it.",
+    ),
 ):
     """Create a new order from the current user's cart items.
 
@@ -102,11 +109,26 @@ async def create_order_from_cart(
         for ci in cart.items
     ]
 
-    # Generate a stable idempotency key so duplicate submissions (double-click,
-    # retry) return the same order rather than creating a second one.
-    idempotency_key = hashlib.sha256(
-        f"{user.id}:{payload.cart_id}:{round(total_amount)}".encode()
-    ).hexdigest()[:64]
+    # Idempotency key so duplicate submissions (double-click, network retry)
+    # return the same order rather than creating a second one.
+    #
+    # Preferred source: the client's X-Idempotency-Key, generated fresh per
+    # checkout attempt — it dedupes retries without ever colliding across
+    # distinct purchases. Fallback for clients that don't send it: derive a
+    # key from the cart's exact contents plus a short time bucket. The bucket
+    # is essential — cart.id is permanent per user (clear_cart keeps the Cart
+    # row), so a key without it would silently return an old order whenever a
+    # later purchase happened to match a previous one.
+    if client_idempotency_key:
+        key_source = f"{user.id}:hdr:{client_idempotency_key}"
+    else:
+        items_fingerprint = ",".join(
+            f"{ci.slipper_id}x{ci.quantity}"
+            for ci in sorted(cart.items, key=lambda c: c.slipper_id)
+        )
+        time_bucket = int(time.time() // 30)
+        key_source = f"{user.id}:{payload.cart_id}:{items_fingerprint}:{round(total_amount)}:{time_bucket}"
+    idempotency_key = hashlib.sha256(key_source.encode()).hexdigest()[:64]
 
     internal_order = OrderCreate(
         order_id=None,
@@ -119,7 +141,6 @@ async def create_order_from_cart(
             db,
             internal_order,
             idempotency_key=idempotency_key,
-            merge_fallback=False,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -134,9 +155,8 @@ async def create_order_from_cart(
         # Best-effort; order is already created
         pass
 
-    # Invalidate caches
+    # Invalidate cached order lists so the new order shows up immediately
     await invalidate_cache_pattern("orders:")
-    await invalidate_cache_pattern("Cart:get_my_cart")
 
     created_compact = format_tashkent_compact(new_order.created_at)
     # Explicitly fetch items for response

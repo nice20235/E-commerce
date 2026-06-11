@@ -54,6 +54,15 @@ async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting StepUp Order System...")
 
+    if not settings.DEBUG and not settings.TRUST_PROXY:
+        logger.warning(
+            "TRUST_PROXY is disabled in a non-DEBUG run. Behind nginx every "
+            "request arrives from 127.0.0.1, so ALL users share a single "
+            "rate-limit bucket and the login limiter is site-wide. Set "
+            "TRUST_PROXY=True in the production .env when running behind a "
+            "reverse proxy."
+        )
+
     try:
         # Initialize database
         await init_db()

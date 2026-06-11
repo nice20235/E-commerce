@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 import logging
+from decimal import Decimal
 from typing import Any, Dict, Tuple, Optional
 
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from app.crud import transaction as transaction_crud
 from app.crud.order import update_order_status
 from app.models.transaction import Transaction
 from app.models.order import Order, OrderStatus
-from app.models.cart import Cart
+from app.models.cart import Cart, CartItem
 from app.models.stepup import StepUp
 
 
@@ -50,6 +51,21 @@ def _extract_order_db_id(account: Dict[str, Any]) -> Optional[int]:
         return order
     if isinstance(order, str) and order.isdigit():
         return int(order)
+    return None
+
+
+def _extract_cart_db_id(account: Dict[str, Any]) -> Optional[int]:
+    """Resolve a numeric cart DB id from a "cart_*" account reference.
+
+    Returns None when the account does not reference a cart.
+    """
+    order = (account or {}).get("order") or (account or {}).get("order_id")
+    if isinstance(order, str) and order.startswith("cart_"):
+        _, _, maybe_id = order.partition("_")
+        try:
+            return int(maybe_id)
+        except (TypeError, ValueError):
+            return None
     return None
 
 
@@ -152,6 +168,16 @@ class RpcHandler:
                 if amount != order_total_int:
                     return None, {"code": ERROR_INVALID_REQUEST, "message": "Invalid amount"}
 
+            # cart_* references must be amount-bound exactly like order_* ones:
+            # validate against the authoritative cart total in tiyin.
+            cart_db_id = _extract_cart_db_id(account)
+            if cart_db_id is not None:
+                cart_total = await self._cart_total_tiyin(cart_db_id)
+                if cart_total is None:
+                    return {"allow": False, "error": "Cart not found or empty"}, None
+                if amount != cart_total:
+                    return None, {"code": ERROR_INVALID_REQUEST, "message": "Invalid amount"}
+
         # Если все проверки прошли — позволяем выполнить транзакцию
         return {"allow": True}, None
 
@@ -190,6 +216,17 @@ class RpcHandler:
             if status_name.upper() != "PENDING":
                 return None, {"code": ERROR_INVALID_ACCOUNT, "message": "Order is not payable"}
             if amount != int(db_order.total_amount or 0):
+                return None, {"code": ERROR_INVALID_REQUEST, "message": "Invalid amount"}
+
+        # Same binding for cart_* references: a transaction may only ever be
+        # created for the cart's authoritative total, so the perform step can
+        # never mark an arbitrary-amount payment as PAID.
+        cart_db_id = _extract_cart_db_id(account)
+        if cart_db_id is not None:
+            cart_total = await self._cart_total_tiyin(cart_db_id)
+            if cart_total is None:
+                return None, {"code": ERROR_INVALID_ACCOUNT, "message": "Cart not found or empty"}
+            if amount != cart_total:
                 return None, {"code": ERROR_INVALID_REQUEST, "message": "Invalid amount"}
 
         create_time = now_ms()
@@ -423,6 +460,28 @@ class RpcHandler:
         except Exception as exc:  # pragma: no cover - defensive logging
             self._logger.warning("Failed to clear cart after payment for order %s: %s", updated_order.id, exc)
 
+    async def _cart_total_tiyin(self, cart_id: int) -> Optional[int]:
+        """Authoritative total of a cart in tiyin, or None if missing/empty.
+
+        Mirrors create_order's per-item rounding (int(round(price * 100)) * qty)
+        so an amount validated here always equals the total of the order later
+        created from the same cart.
+        """
+        rows = (
+            await self.db.execute(
+                select(CartItem.quantity, StepUp.price)
+                .join(StepUp, StepUp.id == CartItem.slipper_id)
+                .where(CartItem.cart_id == cart_id)
+            )
+        ).all()
+        if not rows:
+            return None
+        total = 0
+        for qty, price in rows:
+            unit_price = Decimal(str(price or "0"))
+            total += int(round(unit_price * 100)) * int(qty or 0)
+        return total
+
     async def _mark_order_paid_from_cart_reference(self, tx: Transaction, cart_ref: str) -> None:
         """Handle tx.account_data.order like 'cart_1'.
 
@@ -439,7 +498,6 @@ class RpcHandler:
         from app.crud.cart import clear_cart
         from app.crud.order import create_order
         from app.schemas.order import OrderCreate, OrderItemCreate
-        from app.models.cart import CartItem
 
         try:
             _, _, maybe_id = cart_ref.partition("_")
@@ -514,6 +572,20 @@ class RpcHandler:
                     cart_ref, getattr(tx, "id", None),
                 )
                 return
+            # The cart may have changed between CreateTransaction (where the
+            # amount was bound to the cart total) and PerformTransaction.
+            # Refuse to create an order whose total would not match the paid
+            # amount — otherwise the payment would buy different goods.
+            cart_total_now = sum(
+                int(round(Decimal(str(slippers_map[it.slipper_id].price or "0")) * 100)) * int(it.quantity)
+                for it in items_source
+            )
+            if cart_total_now != expected_amount:
+                self._logger.error(
+                    "Refusing to create order from %s: tx amount %s != current cart total %s (tx=%s)",
+                    cart_ref, expected_amount, cart_total_now, getattr(tx, "id", None),
+                )
+                return
             internal_order = OrderCreate(
                 order_id=None,
                 user_id=cart.user_id,
@@ -525,12 +597,22 @@ class RpcHandler:
                     self.db,
                     internal_order,
                     idempotency_key=None,
-                    merge_fallback=False,
                 )
                 self._logger.info("Created order %s from %s (tx=%s)", matched_order.id, cart_ref, getattr(tx, "id", None))
             except Exception as exc:
                 self._logger.exception("Failed to create order from %s (tx=%s): %s", cart_ref, getattr(tx, "id", None), exc)
                 return
+
+        # Final amount binding: never mark an order PAID for a different amount
+        # than the transaction carries, regardless of how the order was found
+        # or created above (mirrors the order_* path in
+        # _mark_order_paid_from_transaction).
+        if int(matched_order.total_amount or 0) != expected_amount:
+            self._logger.error(
+                "Refusing to mark order %s PAID: tx amount %s != order total %s (tx=%s)",
+                matched_order.id, expected_amount, matched_order.total_amount, getattr(tx, "id", None),
+            )
+            return
 
         # Mark PAID
         self._logger.info("Attempting to mark order %s as PAID (from %s, tx=%s)", matched_order.id, cart_ref, getattr(tx, "id", None))

@@ -9,24 +9,9 @@ from app.schemas.order import OrderCreate, OrderUpdate, OrderItemCreate
 from app.core.cache import invalidate_cache_pattern
 from typing import Optional, List, Tuple
 import logging
-from datetime import datetime, timedelta, timezone
 import uuid
 
 logger = logging.getLogger(__name__)
-
-
-def _compute_total_tiyin_from_items(items: list[OrderItem]) -> int:
-    """Compute total amount in tiyin from a list of OrderItems.
-
-    OrderItem.total_price is stored in UZS as Decimal. The acquiring/bank protocol
-    expects integer amounts in tiyin, so we multiply by 100 and round.
-    """
-
-    total_uzs = sum(
-        (it.total_price if it.total_price is not None else Decimal("0"))
-        for it in (items or [])
-    )
-    return int(round(float(total_uzs) * 100))
 
 
 async def _restock_order_items(db: AsyncSession, order_id: int) -> None:
@@ -117,8 +102,6 @@ async def create_order(
     db: AsyncSession,
     order: OrderCreate,
     idempotency_key: str | None = None,
-    *,
-    merge_fallback: bool = False,
 ) -> Order:
     """Create new order with items"""
     # If idempotency_key is provided, return existing order to avoid duplicates
@@ -144,102 +127,6 @@ async def create_order(
                 return reloaded
             # Order was deleted between the two queries; fall through to create a new one
 
-    # Optional: merge into latest pending order within a recent window only if explicitly enabled.
-    merge_target = None
-    if merge_fallback:
-        try:
-            cutoff = datetime.now(timezone.utc) - timedelta(minutes=5)
-            merge_q = (
-                select(Order)
-                .where(
-                    Order.user_id == order.user_id,
-                    Order.status == OrderStatus.PENDING,
-                    Order.created_at >= cutoff,
-                )
-                .order_by(Order.created_at.desc())
-                .options(selectinload(Order.items))
-            )
-            merge_target = (await db.execute(merge_q)).scalars().first()
-        except Exception:
-            merge_target = None
-
-    if merge_target is not None:
-        # Build index of existing items by slipper_id
-        existing_by_slipper = {it.slipper_id: it for it in (merge_target.items or [])}
-        new_items_total: Decimal = Decimal("0")
-        # For each incoming item, merge into existing or create new
-        for item_data in order.items:
-            incoming_qty = int(item_data.quantity)
-            # Atomically reserve the incremental quantity against current stock.
-            # The previously-ordered units for this slipper are already reserved,
-            # so only the new units need deducting. RETURNING gives us the price
-            # in the same statement (removes the prior per-item N+1 SELECT).
-            reserve = await db.execute(
-                update(StepUp)
-                .where(StepUp.id == item_data.slipper_id, StepUp.quantity >= incoming_qty)
-                .values(quantity=StepUp.quantity - incoming_qty)
-                .returning(StepUp.price)
-                .execution_options(synchronize_session=False)
-            )
-            price_row = reserve.first()
-            if price_row is None:
-                exists = (
-                    await db.execute(select(StepUp.id).where(StepUp.id == item_data.slipper_id))
-                ).scalar_one_or_none()
-                if exists is None:
-                    raise ValueError(f"StepUp with ID {item_data.slipper_id} not found")
-                raise ValueError(
-                    f"Requested quantity exceeds available stock for item {item_data.slipper_id} (requested={incoming_qty})"
-                )
-            unit_price = price_row[0]
-            if item_data.slipper_id in existing_by_slipper:
-                existing_item = existing_by_slipper[item_data.slipper_id]
-                existing_item.quantity += incoming_qty
-                existing_item.unit_price = unit_price  # keep current price snapshot
-                existing_item.total_price = unit_price * existing_item.quantity
-                db.add(existing_item)
-            else:
-                oi = OrderItem(
-                    order_id=merge_target.id,
-                    slipper_id=item_data.slipper_id,
-                    quantity=incoming_qty,
-                    unit_price=unit_price,
-                    total_price=unit_price * incoming_qty,
-                    notes=item_data.notes,
-                )
-                db.add(oi)
-                new_items_total += oi.total_price
-        # Recalculate total_amount in tiyin (sum of item totals in UZS * 100)
-        current_total_uzs = sum((it.total_price or Decimal("0")) for it in (merge_target.items or []))
-        merged_total_uzs = current_total_uzs + new_items_total
-        merge_target.total_amount = int(round(float(merged_total_uzs) * 100))
-        db.add(merge_target)
-        await db.commit()
-        await db.refresh(merge_target)
-        # Second pass: re-load items to ensure totals reflect DB state, then recompute precise total
-        reloaded = await db.execute(
-            select(Order).options(selectinload(Order.items)).where(Order.id == merge_target.id)
-        )
-        merge_obj = reloaded.scalar_one_or_none()
-        if merge_obj is None:
-            raise ValueError(f"Order {merge_target.id} not found during total recompute")
-        merge_obj.total_amount = _compute_total_tiyin_from_items(merge_obj.items or [])
-        db.add(merge_obj)
-        await db.commit()
-        await db.refresh(merge_obj)
-        # Load relationships for response
-        result = await db.execute(
-            select(Order)
-            .options(
-                selectinload(Order.user),
-                selectinload(Order.items).selectinload(OrderItem.slipper)
-            )
-            .where(Order.id == merge_target.id)
-        )
-        merged_final = result.scalar_one_or_none()
-        if merged_final is None:
-            raise ValueError(f"Order {merge_target.id} not found after merge")
-        return merged_final
     # First pass: aggregate requested quantities and validate against stock
     requested: dict[int, int] = {}
     item_ids: list[int] = []

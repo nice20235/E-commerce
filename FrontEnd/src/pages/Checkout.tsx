@@ -2,11 +2,16 @@ import { useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getCart } from '../api/cart'
 import { createOrderFromCart, initPayment } from '../api/orders'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { Order } from '../types'
 import { useLang } from '../store/lang'
 import { getImageUrl } from '../utils/image'
 import { extractApiError } from '../api/errors'
+
+const newIdempotencyKey = (): string =>
+  typeof crypto !== 'undefined' && 'randomUUID' in crypto
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
 export default function Checkout() {
   const navigate = useNavigate()
@@ -15,16 +20,20 @@ export default function Checkout() {
   const [agreed, setAgreed] = useState(false)
   const [error, setError] = useState('')
   const { t } = useLang()
+  // Stable across retries of the same attempt (so a network retry can't create
+  // a duplicate order), regenerated after success for the next purchase.
+  const idempotencyKeyRef = useRef(newIdempotencyKey())
 
   const { data, isLoading, isError: isCartError } = useQuery({ queryKey: ['cart'], queryFn: getCart, staleTime: 30_000 })
 
   const orderMutation = useMutation({
     mutationFn: () => {
       if (!data?.data) throw new Error('Cart data unavailable')
-      return createOrderFromCart(data.data.id, data.data.total_amount)
+      return createOrderFromCart(data.data.id, data.data.total_amount, idempotencyKeyRef.current)
     },
     onSuccess: (order) => {
       setCreatedOrder(order)
+      idempotencyKeyRef.current = newIdempotencyKey()
       queryClient.invalidateQueries({ queryKey: ['cart'] })
       queryClient.invalidateQueries({ queryKey: ['orders'] })
     },

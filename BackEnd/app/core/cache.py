@@ -3,6 +3,24 @@ from typing import Any, Dict, Optional, Callable
 from functools import wraps
 
 
+def _key_matches(key: str, pattern: str) -> bool:
+    """Substring match that respects ':'-delimited key segments.
+
+    A match must end at a segment boundary (a ':' or the end of the key), so
+    invalidating "user:12" clears "user:12" but not "user:123", while
+    patterns ending in ':' ("orders:") still match any longer key.
+    """
+    if pattern.endswith(':'):
+        return pattern in key
+    start = 0
+    while (idx := key.find(pattern, start)) != -1:
+        end = idx + len(pattern)
+        if end == len(key) or key[end] == ':':
+            return True
+        start = idx + 1
+    return False
+
+
 class SimpleAsyncCache:
     """In-memory async cache with TTL support.
 
@@ -46,7 +64,7 @@ class SimpleAsyncCache:
             self._cache.pop(k, None)
 
     async def clear_pattern(self, pattern: str) -> None:
-        keys = [k for k in list(self._cache) if pattern in k]
+        keys = [k for k in list(self._cache) if _key_matches(k, pattern)]
         for k in keys:
             self._cache.pop(k, None)
 
@@ -85,7 +103,5 @@ def cached(ttl: int = 60, key_prefix: str = ""):
 
 
 async def invalidate_cache_pattern(pattern: str) -> None:
-    """Invalidate all cache entries whose key contains the given substring."""
-    keys = [k for k in list(cache._cache) if pattern in k]
-    for k in keys:
-        cache._cache.pop(k, None)
+    """Invalidate all cache entries matching the pattern (segment-aware)."""
+    await cache.clear_pattern(pattern)

@@ -17,8 +17,14 @@ export const getOrders = (skip = 0, limit = 50, status?: string) => {
 export const getOrder = (id: number) =>
   client.get<Order>(`/orders/${id}`).then((r) => r.data)
 
-export const createOrderFromCart = (cart_id: string, amount: number) =>
-  client.post<Order>('/orders/from-cart', { cart_id, amount: Math.round(amount) }).then((r) => r.data)
+export const createOrderFromCart = (cart_id: string, amount: number, idempotencyKey: string) =>
+  client
+    .post<Order>(
+      '/orders/from-cart',
+      { cart_id, amount: Math.round(amount) },
+      { headers: { 'X-Idempotency-Key': idempotencyKey } },
+    )
+    .then((r) => r.data)
 
 export const updateOrderStatus = (id: number, status: Order['status']) =>
   client.put<Order>(`/orders/${id}`, { status }).then((r) => r.data)
