@@ -23,7 +23,13 @@ class Category(Base):
         nullable=False
     )
     
-    slippers: Mapped[list["StepUp"]] = relationship("StepUp", back_populates="category", cascade="all, delete-orphan")
+    # The FK on StepUp.category_id is ON DELETE SET NULL, so deleting a category
+    # must NOT delete its products (that would cascade to order_items and destroy
+    # financial history). passive_deletes=True lets the DB-level SET NULL run and
+    # prevents SQLAlchemy from issuing orphan-deletes. Do NOT use delete-orphan here.
+    slippers: Mapped[list["StepUp"]] = relationship(
+        "StepUp", back_populates="category", passive_deletes=True
+    )
     
     __table_args__ = (
         Index('idx_categories_name', 'name'),

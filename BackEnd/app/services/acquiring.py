@@ -1,10 +1,31 @@
 from __future__ import annotations
 
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 import httpx
 
 from app.core.config import settings
+
+# Hosts for which an insecure http:// payment base is tolerated (local dev only).
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _validate_payment_base(base: str) -> str:
+    """Reject a misconfigured payment base before we 302 an authenticated user to it.
+
+    We only ever redirect to an operator-controlled config value, but a typo or a
+    bad env (e.g. an http:// or scheme-less URL) would silently send users to an
+    unexpected/insecure destination. Require an absolute http(s) URL with a host,
+    and forbid plain http except for local development hosts.
+    """
+    parts = urlsplit(base)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise ValueError(f"Invalid payment base URL: {base!r}")
+    host = (parts.hostname or "").lower()
+    if parts.scheme == "http" and host not in _LOCAL_HOSTS:
+        raise ValueError(f"Refusing insecure (http) payment base for non-local host: {base!r}")
+    return base
 
 
 class AcquiringClient:
@@ -151,6 +172,9 @@ class AcquiringClient:
 
         # Ensure no trailing slash
         payment_base = payment_base.rstrip("/")
+
+        # Refuse to redirect users to a misconfigured/insecure destination.
+        _validate_payment_base(payment_base)
 
         client_id = partner or ""
 

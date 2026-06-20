@@ -31,6 +31,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# Allowed order status transitions. PAID and REFUNDED are (near-)terminal: an
+# order may only move "forward" toward REFUNDED. This blocks illegal moves like
+# REFUNDED -> PAID (which would re-sell stock without re-reserving it) and
+# PAID -> PENDING (which would un-sell a completed order). Same-status writes
+# (idempotent notes-only updates) are always allowed and handled before this map.
+_ALLOWED_STATUS_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {
+    OrderStatus.PENDING: {OrderStatus.PAID, OrderStatus.REFUNDED},
+    OrderStatus.PAID: {OrderStatus.REFUNDED},
+    OrderStatus.REFUNDED: set(),
+}
+
 @router.post("/from-cart")
 async def create_order_from_cart(
     payload: OrderFromCartRequest,
@@ -148,12 +159,22 @@ async def create_order_from_cart(
     # against payload.amount. The actual order.total_amount is computed and
     # stored in tiyin (UZS * 100) inside create_order, so we don't override it here.
 
-    # Clear cart after successful order creation so items don't reappear on refresh
+    # Clear cart after successful order creation so items don't reappear on refresh.
+    # The order is already committed, so we can't roll it back here — but a silent
+    # failure is dangerous: a surviving cart lets the user re-checkout the same
+    # items and create a duplicate order. Log loudly and signal the client via
+    # `cart_cleared` so the UI forces a cart refetch instead of trusting stale state.
+    cart_cleared = True
     try:
         await clear_cart_fn(db, user.id)
     except Exception:
-        # Best-effort; order is already created
-        pass
+        cart_cleared = False
+        logger.exception(
+            "Order %s created but clearing cart for user %s failed; "
+            "cart may still contain ordered items",
+            new_order.id,
+            user.id,
+        )
 
     # Invalidate cached order lists so the new order shows up immediately
     await invalidate_cache_pattern("orders:")
@@ -174,6 +195,7 @@ async def create_order_from_cart(
         "total_amount": int(new_order.total_amount or 0),
         "notes": new_order.notes,
         "created_at": created_compact,
+        "cart_cleared": cart_cleared,
         "items": [
             {
                 "slipper_id": oi.slipper_id,
@@ -359,6 +381,26 @@ async def update_order_endpoint(order_id: int, order_update: OrderUpdate, db: As
             raise HTTPException(status_code=403, detail="Only admins can change order status")
         if order_update.total_amount is not None:
             raise HTTPException(status_code=403, detail="Only admins can change order total")
+
+    # total_amount is derived from the order's line items (in tiyin) and must stay
+    # consistent with them. Allowing an admin to set it to an arbitrary value lets
+    # the financial record drift from the items, so reject direct edits outright.
+    if order_update.total_amount is not None and int(order_update.total_amount) != int(db_order.total_amount or 0):
+        raise HTTPException(
+            status_code=400,
+            detail="total_amount is derived from order items and cannot be edited directly",
+        )
+
+    # Enforce a legal status lifecycle. A no-op (same status) is fine; any real
+    # transition must be in the allow-list above.
+    if order_update.status is not None and order_update.status != db_order.status:
+        if order_update.status not in _ALLOWED_STATUS_TRANSITIONS.get(db_order.status, set()):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Illegal status transition: {db_order.status.value} -> {order_update.status.value}"
+                ),
+            )
 
     logger.info(f"Updating order {order_id} by user: {user.name} (Admin: {user.is_admin})")
     updated_order = await update_order(db, db_order, order_update)

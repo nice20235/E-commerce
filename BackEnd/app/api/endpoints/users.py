@@ -7,6 +7,7 @@ from app.schemas.user import UserUpdate, UserSelfUpdate, UserProfileResponse
 from app.crud.user import (
     get_users,
     get_user,
+    get_user_by_name,
     get_user_by_phone_number,
     delete_user,
     update_user,
@@ -122,8 +123,10 @@ async def update_user_endpoint(
         )
     logger.info(f"Admin {admin.name} updating user: {user.name} ({user.phone_number})")
 
+    sent = user_update.model_dump(exclude_unset=True)
+
     # Prevent duplicate phone numbers (only when phone provided and changed)
-    if 'phone_number' in user_update.model_dump(exclude_unset=True):
+    if 'phone_number' in sent:
         new_phone = (user_update.phone_number or '').strip()
         if not new_phone:
             # Treat empty string as not provided; don't overwrite existing phone
@@ -133,17 +136,31 @@ async def update_user_endpoint(
             if existing and existing.id != user.id:
                 raise HTTPException(status_code=400, detail="Phone number already in use")
 
+    # name is the unique login identifier — pre-check it the same way as phone so
+    # a collision returns an accurate message instead of falling through to the
+    # IntegrityError handler (which would wrongly report "Phone number in use").
+    if 'name' in sent:
+        new_name = (user_update.name or '').strip()
+        if new_name and new_name != (user.name or ''):
+            existing = await get_user_by_name(db, new_name)
+            if existing and existing.id != user.id:
+                raise HTTPException(status_code=400, detail="Name already in use")
+
     try:
         # When phone_number was sent as empty, avoid overwriting by removing it
-        payload_admin = user_update.model_dump(exclude_unset=True)
+        payload_admin = sent
         if 'phone_number' in payload_admin and not (payload_admin.get('phone_number') or '').strip():
             payload_admin.pop('phone_number', None)
         updated_user = await update_user(db, user, UserUpdate(**payload_admin))
     except IntegrityError as ie:
         await db.rollback()
-        msg = str(getattr(ie, 'orig', ie))
-        if 'phone_number' in msg or 'UNIQUE' in msg.upper():
+        msg = str(getattr(ie, 'orig', ie)).lower()
+        if 'phone_number' in msg:
             raise HTTPException(status_code=400, detail="Phone number already in use")
+        if 'name' in msg:
+            raise HTTPException(status_code=400, detail="Name already in use")
+        if 'unique' in msg:
+            raise HTTPException(status_code=400, detail="Name or phone number already in use")
         raise HTTPException(status_code=400, detail="Update failed")
     
     # Clear cache after updating user
@@ -228,14 +245,31 @@ async def update_own_profile(
             if existing and existing.id != current_user.id:
                 raise HTTPException(status_code=400, detail="Phone number already in use")
 
+    # name is the unique login identifier — pre-check it so a collision returns an
+    # accurate message rather than the generic "phone number" IntegrityError path.
+    if 'name' in payload:
+        new_name = (payload.get('name') or '').strip()
+        if not new_name:
+            sanitized_payload = sanitized_update.model_dump(exclude_unset=True)
+            sanitized_payload.pop('name', None)
+            sanitized_update = UserUpdate(**sanitized_payload)
+        elif new_name != (current_user.name or ''):
+            existing = await get_user_by_name(db, new_name)
+            if existing and existing.id != current_user.id:
+                raise HTTPException(status_code=400, detail="Name already in use")
+
     # --- All validation passed; apply mutations --------------------------
     try:
         updated_user = await update_user(db, db_user, sanitized_update)
     except IntegrityError as ie:
         await db.rollback()
-        msg = str(getattr(ie, 'orig', ie))
-        if 'phone_number' in msg or 'UNIQUE' in msg.upper():
+        msg = str(getattr(ie, 'orig', ie)).lower()
+        if 'phone_number' in msg:
             raise HTTPException(status_code=400, detail="Phone number already in use")
+        if 'name' in msg:
+            raise HTTPException(status_code=400, detail="Name already in use")
+        if 'unique' in msg:
+            raise HTTPException(status_code=400, detail="Name or phone number already in use")
         raise HTTPException(status_code=400, detail="Update failed")
 
     # Apply the password change last, only after the profile update succeeded.
