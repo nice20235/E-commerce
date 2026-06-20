@@ -604,11 +604,13 @@ class TestCart:
         cart_item_id = add.json()["data"]["items"][0]["cart_item_id"]
         resp = await client.delete(f"/cart/items/{cart_item_id}")
         assert resp.status_code == 200
-        # Verify against authoritative DB state. NOTE: the delete RESPONSE body's
-        # items_count can be stale under SQLAlchemy's identity-map semantics
-        # (selectinload does not overwrite an already-loaded, unexpired collection
-        # within the same session). The row IS deleted; the front-end refetches
-        # the cart on the next request. See the suite's docstring / final report.
+        # The delete RESPONSE body must reflect the deletion immediately — not
+        # echo the just-removed line. This guards the populate_existing fix in
+        # _reload_cart (without it the identity-mapped collection stayed stale).
+        body = resp.json()["data"]
+        assert body["items_count"] == 0
+        assert body["items"] == []
+        # And it matches authoritative DB state.
         assert await count_cart_items(db, cart_id) == 0
 
     async def test_add_exceeding_stock_rejected(self, client: AsyncClient, db: AsyncSession):

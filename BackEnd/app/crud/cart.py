@@ -13,10 +13,17 @@ logger = logging.getLogger(__name__)
 _cart_with_items = lambda: [selectinload(Cart.items).selectinload(CartItem.slipper)]  # noqa: E731
 
 async def _reload_cart(db: AsyncSession, cart_id: int) -> Cart:
+    # populate_existing=True forces the eager loaders to OVERWRITE the already-loaded
+    # `items` collection on the identity-mapped Cart. Without it, a Cart fetched
+    # earlier in the same request (e.g. by get_or_create_cart in remove_item/
+    # clear_cart) keeps its stale collection — selectinload won't replace an
+    # already-loaded, unexpired relationship, and the bulk DELETE in clear_cart
+    # doesn't sync the session — so the response would echo just-deleted items.
     q = await db.execute(
         select(Cart)
         .where(Cart.id == cart_id)
         .options(*_cart_with_items())
+        .execution_options(populate_existing=True)
     )
     cart = q.scalar_one_or_none()
     if cart is None:
